@@ -58,6 +58,7 @@ class futurerestore {
     int _foundnonce = -1;
     bool _isUpdateInstall = false;
     bool _isPwnDfu = false;
+    bool _isPwnRec = false;
     bool _noIBSS = false;
     bool _setNonce = false;
     bool _serial = false;
@@ -120,7 +121,7 @@ class futurerestore {
 public:
     void test() const;
     struct idevicerestore_client_t* _client;
-    explicit futurerestore(bool isUpdateInstall = false, bool isPwnDfu = false, bool noIBSS = false, bool setNonce = false, bool serial = false, bool noRestore = false, bool noRSEP = false);
+    explicit futurerestore(bool isUpdateInstall = false, bool isPwnDfu = false, bool noIBSS = false, bool setNonce = false, bool serial = false, bool noRestore = false, bool noRSEP = false, bool isPwnRec = false);
     bool init();
     int getDeviceMode(bool reRequest, bool init = false) const;
     uint64_t getDeviceEcid() const;

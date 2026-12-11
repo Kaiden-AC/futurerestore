@@ -180,7 +180,7 @@ int received_cb(irecv_client_t client, const irecv_event_t* event);
 #pragma mark futurerestore
 
 futurerestore::futurerestore(bool isUpdateInstall, bool isPwnDfu, bool noIBSS, bool setNonce, bool serial,
-                             bool noRestore, bool noRSEP) : _isUpdateInstall(isUpdateInstall), _isPwnDfu(isPwnDfu), _noIBSS(noIBSS),
+                             bool noRestore, bool noRSEP, bool isPwnRec) : _isUpdateInstall(isUpdateInstall), _isPwnDfu(isPwnDfu), _isPwnRec(isPwnRec), _noIBSS(noIBSS),
                                                _setNonce(setNonce), _serial(serial), _noRestore(noRestore), _noRSEP(noRSEP) {
     _client = idevicerestore_client_new();
     retassure(_client != nullptr, "Could not create idevicerestore client\n");
@@ -301,12 +301,20 @@ void futurerestore::putDeviceIntoRecovery() {
 //        }
 #ifdef HAVE_LIBIPATCHER
         retassure(!_isPwnDfu, "isPwnDfu enabled, but device was found in normal mode\n");
+        retassure(!_isPwnRec, "--use-pwnrec was specified, but device was found in normal mode. Put device into pwned recovery mode first\n");
 #endif
         info("Entering recovery mode...\n");
         retassure(!normal_enter_recovery(_client), "Unable to place device into recovery mode from %s mode\n",
                   _client->mode->string);
     } else if (_client->mode == MODE_RECOVERY) {
         info("Device already in recovery mode\n");
+#ifdef HAVE_LIBIPATCHER
+        if (_isPwnRec) {
+            info("--use-pwnrec specified, assuming device is already in pwned recovery mode (sigchecks, freshnonce, NVRAM, etc. patched)\n");
+        }
+#endif
+    } else if (_client->mode == MODE_DFU && _isPwnRec) {
+        reterror("--use-pwnrec was specified, but device was found in DFU mode. Put device into pwned recovery mode first, or use --use-pwndfu instead\n");
     } else if (_client->mode == MODE_DFU && _isPwnDfu &&
                #ifdef HAVE_LIBIPATCHER
                true
@@ -1109,6 +1117,11 @@ void futurerestore::doRestore(const char *ipsw) {
     });
     struct idevicerestore_client_t *client = _client;
     plist_t build_identity = nullptr;
+    // "--use-pwndfu" enters pwned recovery from DFU (see enterPwnRecovery()),
+    // "--use-pwnrec" assumes the device is already in pwned recovery. Both share
+    // the pwned-restore semantics below (first APTicket, no ApNonce matching, no
+    // iBEC sending); only --use-pwndfu actually patches/sends iBSS/iBEC.
+    const bool pwnRecovery = _isPwnDfu || _isPwnRec || _enterPwnRecoveryRequested;
 
     client->ipsw = ipsw_open(ipsw);
     if (_noRestore) client->flags |= FLAG_NO_RESTORE;
@@ -1134,9 +1147,10 @@ void futurerestore::doRestore(const char *ipsw) {
     retassure(client->mode != MODE_UNKNOWN, "Unable to discover device mode. Please make sure a device is attached.\n");
     if (client->mode != MODE_RECOVERY) {
         retassure(client->mode == MODE_DFU, "Device is in unexpected mode detected!");
+        retassure(!_isPwnRec, "--use-pwnrec was specified, but device found in DFU mode. Put device into pwned recovery mode first, or use --use-pwndfu instead\n");
         retassure(_enterPwnRecoveryRequested, "Device is in DFU mode detected, but we were expecting recovery mode!");
     } else {
-        retassure(!_enterPwnRecoveryRequested, "--use-pwndfu was specified, but device found in recovery mode!");
+        retassure(!_enterPwnRecoveryRequested || _isPwnRec, "--use-pwndfu was specified, but device found in recovery mode!");
     }
     mutex_unlock(&client->device_event_mutex);
     info("Found device in %s mode\n", client->mode->string);
@@ -1165,18 +1179,18 @@ void futurerestore::doRestore(const char *ipsw) {
     client->image4supported = is_image4_supported(client);
     info("Device supports Image4: %s\n", (client->image4supported) ? "true" : "false");
 
-    if (_enterPwnRecoveryRequested) //we are in pwnDFU, so we don't need to check nonces
+    if (pwnRecovery) //we are in pwnDFU/pwned recovery, so we don't need to check nonces
         client->tss = _aptickets.at(0);
-    else if (!(client->tss = nonceMatchesApTickets()) && !this->_isPwnDfu)
+    else if (!(client->tss = nonceMatchesApTickets()) && !pwnRecovery)
         reterror("Device ApNonce does not match APTicket nonce\n");
 
     plist_dict_remove_item(client->tss, "BBTicket");
     plist_dict_remove_item(client->tss, "BasebandFirmware");
 
 
-    if (_enterPwnRecoveryRequested && _client->image4supported) {
+    if (pwnRecovery && _client->image4supported) {
         retassure(plist_dict_get_item(_client->tss, "generator"),
-                  "signing ticket file does not contain generator. But a generator is required for 64-bit pwnDFU restore");
+                  "signing ticket file does not contain generator. But a generator is required for 64-bit pwnDFU/pwned recovery restore");
     }
 
     retassure(build_identity = getBuildidentityWithBoardconfig(buildmanifest, client->device->hardware_model,
@@ -1187,8 +1201,8 @@ void futurerestore::doRestore(const char *ipsw) {
         if (!(client->sepBuildIdentity = getBuildidentityWithBoardconfig(_sepbuildmanifest,
                                                                          client->device->hardware_model,
                                                                          _isUpdateInstall))) {
-            retassure(_isPwnDfu, "ERROR: Unable to find any build identities for SEP\n");
-            warning("can't find buildidentity for SEP with InstallType=%s. However pwnDFU was requested, so trying fallback to %s",
+            retassure(pwnRecovery, "ERROR: Unable to find any build identities for SEP\n");
+            warning("can't find buildidentity for SEP with InstallType=%s. However pwnDFU/pwned recovery was requested, so trying fallback to %s",
                     (_isUpdateInstall ? "UPDATE" : "ERASE"), (!_isUpdateInstall ? "UPDATE" : "ERASE"));
             retassure((client->sepBuildIdentity = getBuildidentityWithBoardconfig(_sepbuildmanifest,
                                                                                   client->device->hardware_model,
@@ -1200,7 +1214,7 @@ void futurerestore::doRestore(const char *ipsw) {
     plist_t manifest = plist_dict_get_item(build_identity, "Manifest"); //this is the buildidentity used for restore
 
     printf("checking if the APTicket is valid for this restore...\n"); //if we are in pwnDFU, just use first APTicket. We don't need to check nonces.
-    auto im4m = (_enterPwnRecoveryRequested || _rerestoreiOS9) ? _im4ms.at(0) : nonceMatchesIM4Ms();
+    auto im4m = (pwnRecovery || _rerestoreiOS9) ? _im4ms.at(0) : nonceMatchesIM4Ms();
 
     uint64_t deviceEcid = getDeviceEcid();
     uint64_t im4mEcid = 0;
@@ -1284,8 +1298,8 @@ void futurerestore::doRestore(const char *ipsw) {
             }
             info("Verified APTicket to be valid for this restore\n");
         }
-    } else if (_enterPwnRecoveryRequested) {
-        info("[WARNING] skipping ramdisk hash check, since device is in pwnDFU according to user\n");
+    } else if (pwnRecovery) {
+        info("[WARNING] skipping ramdisk hash check, since device is in pwnDFU/pwned recovery according to user\n");
 
     } else {
         info("[WARNING] full buildidentity check is not implemented, only comparing ramdisk hash.\n");
@@ -1359,8 +1373,37 @@ void futurerestore::doRestore(const char *ipsw) {
 
     build_identity_print_information(build_identity); // print information about current build identity
 
+    if (_isPwnRec) {
+        // Device is already in pwned recovery: sigchecks, freshnonce, NVRAM, etc.
+        // are patched, so there is no iBSS/iBEC to patch and send here.
+        retassure(getDeviceMode(true) == _MODE_RECOVERY, "--use-pwnrec was specified, but device is not in recovery mode\n");
+        info("Device is already in pwned recovery mode, skipping patched iBSS/iBEC\n");
+        auto custom_seed = std::getenv("FUTURERESTORE_CUSTOM_CRYPTEX_SEED");
+        if(_client->build_major > 19) {
+          if (custom_seed) {
+            if(strlen(custom_seed) >= 32 ) {
+              patchKernel(build_identity, custom_seed);
+            } else {
+              patchKernel(build_identity, "0x11111111111111111111111111111111");
+            }
+          }
+        }
+        if (_setNonce) {
+            retassure(recovery_client_new(_client) == IRECV_E_SUCCESS, "Failed to connect to device in Recovery Mode!");
+            std::string generator = (_custom_nonce != nullptr) ? _custom_nonce : getGeneratorFromSHSH2(_client->tss);
+            info("Writing generator=%s to nvram!\n", generator.c_str());
+            retassure(!irecv_setenv(_client->recovery->client, "com.apple.System.boot-nonce", generator.c_str()),
+                      "Failed to write generator to nvram!");
+            retassure(!irecv_saveenv(_client->recovery->client), "Failed to save nvram!");
+            info("Done setting nonce!\n");
+            info("Use futurerestore --exit-recovery to go back to normal mode if you aren't restoring.\n");
+            setAutoboot(false);
+            recovery_send_reset(_client);
+            recovery_client_free(_client);
+            exit(0);
+        }
     //check for enterpwnrecovery, because we Could be in DFU mode
-    if (_enterPwnRecoveryRequested) {
+    } else if (_enterPwnRecoveryRequested) {
       retassure((getDeviceMode(true) == _MODE_DFU) ||
                     (getDeviceMode(false) == _MODE_RECOVERY && _noIBSS),
                 "unexpected device mode\n");
@@ -1568,7 +1611,9 @@ void futurerestore::doRestore(const char *ipsw) {
         }
     }
 
-    if (_enterPwnRecoveryRequested) {
+    if (pwnRecovery) {
+        // Already in pwned recovery (or just entered it via --use-pwndfu): do not
+        // send iBEC again, that would drop the patched iBoot state.
         if (!_client->image4supported) {
             if (strncmp(client->version, "10.", 3) ==
                 0)//if pwnrecovery send all components decrypted, unless we're dealing with iOS 10
