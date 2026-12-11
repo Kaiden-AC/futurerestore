@@ -49,6 +49,7 @@ static struct option longopts[] = {
         { "no-rsep",                    no_argument,            nullptr, 'j' },
 #ifdef HAVE_LIBIPATCHER
         { "use-pwndfu",                 no_argument,            nullptr, '3' },
+        { "use-pwnrec",                 no_argument,            nullptr, 'q' },
         { "no-ibss",                    no_argument,            nullptr, '4' },
         { "rdsk",                       required_argument,      nullptr, '5' },
         { "rkrn",                       required_argument,      nullptr, '6' },
@@ -87,6 +88,7 @@ static struct option longopts[] = {
 #define FLAG_IGNORE_BB_FAIL         1 << 20
 #define FLAG_SKIP_IBEC              1 << 21
 #define FLAG_SKIP_CRYPTEX           1 << 22
+#define FLAG_IS_PWN_REC             1 << 23
 
 void cmd_help(){
     printf("Usage: futurerestore [OPTIONS] iPSW\n");
@@ -108,18 +110,19 @@ void cmd_help(){
 #ifdef HAVE_LIBIPATCHER
     printf("\nOptions for downgrading with Odysseus:\n");
     printf("  -3, --use-pwndfu\t\t\tRestoring devices with Odysseus method. Device needs to be in pwned DFU mode already\n");
+    printf("      --use-pwnrec\t\t\tRestoring devices with Odysseus method. Device needs to be in pwned recovery mode already (skips patching/sending iBSS and iBEC)\n");
     printf("  -4, --no-ibss\t\t\t\tRestoring devices with Odysseus method. For checkm8/iPwnder32 specifically, bootrom needs to be patched already with unless iPwnder.\n");
-    printf("  -5, --rdsk PATH\t\t\tSet custom restore ramdisk for entering restoremode(requires use-pwndfu)\n");
-    printf("  -6, --rkrn PATH\t\t\tSet custom restore kernelcache for entering restoremode(requires use-pwndfu)\n");
-    printf("  -7, --set-nonce\t\t\tSet custom nonce from your blob then exit recovery(requires use-pwndfu)\n");
-    printf("  -7, --set-nonce=0xNONCE\t\tSet custom nonce then exit recovery(requires use-pwndfu)\n");
+    printf("  -5, --rdsk PATH\t\t\tSet custom restore ramdisk for entering restoremode(requires use-pwndfu or use-pwnrec)\n");
+    printf("  -6, --rkrn PATH\t\t\tSet custom restore kernelcache for entering restoremode(requires use-pwndfu or use-pwnrec)\n");
+    printf("  -7, --set-nonce\t\t\tSet custom nonce from your blob then exit recovery(requires use-pwndfu or use-pwnrec)\n");
+    printf("  -7, --set-nonce=0xNONCE\t\tSet custom nonce then exit recovery(requires use-pwndfu or use-pwnrec)\n");
     printf("  -8, --serial\t\t\t\tEnable serial during boot(requires serial cable and use-pwndfu)\n");
     printf("  -9, --boot-args\t\t\tSet custom restore boot-args(PROCEED WITH CAUTION)(requires use-pwndfu)\n");
-    printf("  -a, --no-cache\t\t\tDisable cached patched iBSS/iBEC(requires use-pwndfu)\n");
-    printf("  -f, --skip-blob\t\t\tSkip SHSH blob validation(PROCEED WITH CAUTION)(requires use-pwndfu)\n");
+    printf("  -a, --no-cache\t\t\tDisable cached patched iBSS/iBEC(requires use-pwndfu or use-pwnrec)\n");
+    printf("  -f, --skip-blob\t\t\tSkip SHSH blob validation(PROCEED WITH CAUTION)(requires use-pwndfu or use-pwnrec)\n");
 #endif
 
-    printf("  -l, --skip-ibec\t\t\tSkip sending iBEC for device in pwned recovery mode\n");
+    printf("  -l, --skip-ibec\t\t\tSkip sending iBEC for device in pwned recovery mode(implied by --use-pwnrec)\n");
     printf("  -n, --skip-cryptex\t\t\tSkip downloading Cryptex1 components\n");
     printf("  -o, --ignore-bb-fail\t\tIgnore baseband errors (useful for devices with dead baseband)\n");
 
@@ -241,6 +244,9 @@ int main_r(int argc, const char * argv[]) {
             case '3': // long option: "use-pwndfu";
                 flags |= FLAG_IS_PWN_DFU;
                 break;
+            case 'q': // long option: "use-pwnrec"; no short option
+                flags |= FLAG_IS_PWN_REC;
+                break;
             case '4': // long option: "no-ibss";
                 flags |= FLAG_NO_IBSS;
                 break;
@@ -318,18 +324,22 @@ int main_r(int argc, const char * argv[]) {
         return -5;
     }
 
-    futurerestore client(flags & FLAG_UPDATE, flags & FLAG_IS_PWN_DFU, flags & FLAG_NO_IBSS, flags & FLAG_SET_NONCE, flags & FLAG_SERIAL, flags & FLAG_NO_RESTORE_FR, flags & FLAG_NO_RSEP_FR);
+    futurerestore client(flags & FLAG_UPDATE, flags & FLAG_IS_PWN_DFU, flags & FLAG_NO_IBSS, flags & FLAG_SET_NONCE, flags & FLAG_SERIAL, flags & FLAG_NO_RESTORE_FR, flags & FLAG_NO_RSEP_FR, flags & FLAG_IS_PWN_REC);
     retassure(client.init(),"can't init, no device found\n");
 
     printf("futurerestore init done\n");
+    if(flags & FLAG_IS_PWN_DFU && flags & FLAG_IS_PWN_REC)
+        retassure(false,"--use-pwndfu and --use-pwnrec are mutually exclusive\n");
+    if(flags & FLAG_WAIT && flags & FLAG_IS_PWN_REC)
+        retassure(false,"--wait is not compatible with --use-pwnrec (nonce collision would reboot the device out of pwned recovery)\n");
     if(flags & FLAG_NO_IBSS)
-        retassure((flags & FLAG_IS_PWN_DFU),"--no-ibss requires --use-pwndfu\n");
+        retassure((flags & FLAG_IS_PWN_DFU) || (flags & FLAG_IS_PWN_REC),"--no-ibss requires --use-pwndfu or --use-pwnrec\n");
     if(flags & FLAG_RESTORE_RAMDISK)
-        retassure((flags & FLAG_IS_PWN_DFU),"--rdsk requires --use-pwndfu\n");
+        retassure((flags & FLAG_IS_PWN_DFU) || (flags & FLAG_IS_PWN_REC),"--rdsk requires --use-pwndfu or --use-pwnrec\n");
     if(flags & FLAG_RESTORE_KERNEL)
-        retassure((flags & FLAG_IS_PWN_DFU),"--rkrn requires --use-pwndfu\n");
+        retassure((flags & FLAG_IS_PWN_DFU) || (flags & FLAG_IS_PWN_REC),"--rkrn requires --use-pwndfu or --use-pwnrec\n");
     if(flags & FLAG_SET_NONCE)
-        retassure((flags & FLAG_IS_PWN_DFU),"--set-nonce requires --use-pwndfu\n");
+        retassure((flags & FLAG_IS_PWN_DFU) || (flags & FLAG_IS_PWN_REC),"--set-nonce requires --use-pwndfu or --use-pwnrec\n");
     if(flags & FLAG_SET_NONCE && client.is32bit())
         error("--set-nonce not supported on 32bit devices.\n");
     if(flags & FLAG_RESTORE_RAMDISK)
@@ -341,9 +351,9 @@ int main_r(int argc, const char * argv[]) {
     if(flags & FLAG_BOOT_ARGS)
         retassure((flags & FLAG_IS_PWN_DFU),"--boot-args requires --use-pwndfu\n");
     if(flags & FLAG_NO_CACHE)
-        retassure((flags & FLAG_IS_PWN_DFU),"--no-cache requires --use-pwndfu\n");
+        retassure((flags & FLAG_IS_PWN_DFU) || (flags & FLAG_IS_PWN_REC),"--no-cache requires --use-pwndfu or --use-pwnrec\n");
     if(flags & FLAG_SKIP_BLOB)
-        retassure((flags & FLAG_IS_PWN_DFU),"--skip-blob requires --use-pwndfu\n");
+        retassure((flags & FLAG_IS_PWN_DFU) || (flags & FLAG_IS_PWN_REC),"--skip-blob requires --use-pwndfu or --use-pwnrec\n");
     if(flags & FLAG_CUSTOM_LATEST_BETA)
         retassure((flags & FLAG_CUSTOM_LATEST_BUILDID),"-i, --custom-latest-beta requires -g, --custom-latest-buildid\n");
     if(flags & FLAG_CUSTOM_LATEST_OTA)
@@ -372,7 +382,7 @@ int main_r(int argc, const char * argv[]) {
                 ((!apticketPaths.empty() && ipsw)
                  && ((basebandPath && basebandManifestPath) || ((flags & FLAG_LATEST_BASEBAND) || (flags & FLAG_NO_BASEBAND)))
                  && ((sepPath && sepManifestPath) || (flags & FLAG_LATEST_SEP) || client.is32bit())
-                ) || (ipsw && (flags & FLAG_IS_PWN_DFU))
+                ) || (ipsw && ((flags & FLAG_IS_PWN_DFU) || (flags & FLAG_IS_PWN_REC)))
         )) {
 
             if (!(flags & FLAG_WAIT) || ipsw){
