@@ -3,6 +3,7 @@ on: [push]
 jobs:
   linux:
     strategy:
+      fail-fast: false
       matrix:
         arch:
           - runner: ubuntu-22.04
@@ -33,9 +34,22 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload latest \
-            futurerestore_${{ github.ref_name }}_linux-${{ matrix.arch.name }}.zip \
-            --clobber -R ${{ github.repository }}
+          ZIP="futurerestore_${{ github.ref_name }}_linux-${{ matrix.arch.name }}.zip"
+          # Create the rolling "latest" release if it does not exist yet.
+          # The sibling matrix job may create it concurrently; ignore that race.
+          gh release view latest -R "${{ github.repository }}" >/dev/null 2>&1 \
+            || gh release create latest --title "Latest" \
+                 --notes "Latest futurerestore build (${{ github.sha }})" \
+                 --target "${{ github.sha }}" -R "${{ github.repository }}" \
+            || true
+          # Upload, retrying while a concurrent job creates the release.
+          for attempt in 1 2 3 4 5; do
+            if gh release upload latest "$ZIP" --clobber -R "${{ github.repository }}"; then
+              break
+            fi
+            sleep 5
+          done
+          gh release upload latest "$ZIP" --clobber -R "${{ github.repository }}"
 
           gh release edit latest \
             --title "Latest" \

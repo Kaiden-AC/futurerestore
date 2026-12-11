@@ -177,6 +177,10 @@ if [[ $OSTYPE == "linux"* ]]; then
     cd $FR_BASE
     echo "Building libinsn"
     cd libinsn
+    # Current tihmstar/libinsn defaults to -std=c++23/-std=c23, which Ubuntu
+    # 22.04's clang 14 rejects. The code only needs C++20 (<bit> countr/countl
+    # functions), so downgrade the language standards in its configure.ac.
+    sed -i 's/-std=c++23/-std=c++20/g; s/-std=c23/-std=c11/g' configure.ac
     ./autogen.sh --disable-shared
     make $JNUM install LDFLAGS="$BEGIN_LDFLAGS"
     cd ..
