@@ -62,8 +62,7 @@ if [[ $OSTYPE == "linux"* ]]; then
     git clone --filter=blob:none https://github.com/LukeZGD/libirecovery
     # git clone --filter=blob:none https://github.com/libimobiledevice/idevicerestore # uncomment line for latest idr
     git clone --filter=blob:none https://github.com/nih-at/libzip -b v1.11.4
-    # 7_65_3 for old ssl, 8_17_0 for pre-3.0 ssl, 8_21_0 for latest
-    git clone --filter=blob:none https://github.com/curl/curl -b curl-7_65_3
+    git clone --filter=blob:none https://github.com/curl/curl -b curl-7_76_1
     aria2c="aria2c -c -s 16 -x 16 -k 1M -j 1"
     $aria2c https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz
     git clone --filter=blob:none --recursive https://github.com/Cryptiiiic/libipatcher
@@ -74,13 +73,16 @@ if [[ $OSTYPE == "linux"* ]]; then
     git clone --filter=blob:none https://github.com/tihmstar/libgeneral
     git clone --filter=blob:none https://github.com/tihmstar/libfragmentzip
 
-    # comment section for ssl3
-    sslver="2.2.9"
+    # LibreSSL is built static-only so the shipped binary does not depend on
+    # libssl/libcrypto shared libraries that users do not have installed.
+    # (2.2.9 also failed to verify modern ECDSA cert chains, e.g. api.ipsw.me,
+    # with CURLcode=60, so use a current release.)
+    sslver="3.9.2"
     $aria2c https://ftp.openbsd.org/pub/OpenBSD/LibreSSL/libressl-$sslver.tar.gz
     echo "Building libressl..."
     tar -zxvf libressl-$sslver.tar.gz
     cd libressl-$sslver
-    ./configure
+    ./configure --disable-shared
     make $JNUM
     make install
 
@@ -108,7 +110,7 @@ if [[ $OSTYPE == "linux"* ]]; then
     cd $FR_BASE
     cd curl
     autoreconf -fi
-    ./configure --disable-werror --disable-shared --with-openssl --without-libpsl
+    ./configure --disable-werror --disable-shared --with-openssl --without-libpsl --with-ca-bundle=/etc/ssl/certs/ca-certificates.crt
     make $JNUM
     make $JNUM install
 
@@ -238,10 +240,11 @@ if [[ $OSTYPE == "linux"* ]]; then
     cd ..
     patch external/idevicerestore/src/dfu.c external/dfu.patch
     patch external/idevicerestore/src/recovery.c external/recovery2.patch
+    # Point tsschecker's downloader at a system CA bundle if one exists
+    # (otherwise it falls back to not verifying, like idevicerestore).
+    patch -p1 -d external/tsschecker < external/download-ca-bundle.patch
     ./build.sh
     cp cmake-build-debug/src/futurerestore bin/futurerestore
-    # mkdir -p bin/lib
-    # cp /usr/local/lib/libcrypto.so.35 /usr/local/lib/libssl.so.35 bin/lib/
 
 elif [[ $OSTYPE == "msys" ]]; then
     platform="win"
